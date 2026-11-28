@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix AirWise AI",
+  "description": "Urban Air Quality Assistant helping families and communities navigate severe winter smog and urban air pollution.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
