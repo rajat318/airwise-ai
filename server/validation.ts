@@ -10,9 +10,12 @@ import type {
 import {
   clampNumber,
   COMMUTE_LIMITS,
+  sanitizeHouseholdNotes,
+  sanitizePlainText,
   VALID_COMMUTE_MODES,
   VALID_HOUSEHOLD_GROUPS,
 } from '../src/utils/airQualityHelpers.ts';
+export { sanitizeHouseholdNotes, sanitizePlainText };
 import { classifyUsAqi } from '../src/utils/aqiCategories.ts';
 import { validateTimezone, validateUpstreamTimestamp } from './aqiService.ts';
 
@@ -42,26 +45,6 @@ export function parseBoundedNumber(
     return null;
   }
   return raw;
-}
-
-export function sanitizePlainText(input: unknown, maxLen: number): string {
-  if (typeof input !== 'string') return '';
-  return input.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, maxLen);
-}
-
-/**
- * Sanitizes free-form household notes for safe prompt inclusion:
- * strips control characters, collapses excessive whitespace, and neutralizes
- * XML-like delimiter tags so user notes cannot break out of their data wrapper.
- */
-export function sanitizeHouseholdNotes(input: unknown, maxLen = 300): string {
-  const base = sanitizePlainText(input, maxLen * 2);
-  if (!base) return '';
-  return base
-    .replace(/[<>]/g, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim()
-    .slice(0, maxLen);
 }
 
 export function validateAndNormalizeProfile(raw: unknown): HouseholdProfile | null {
@@ -96,7 +79,7 @@ export function validateAndNormalizeProfile(raw: unknown): HouseholdProfile | nu
     defaultCity: sanitizePlainText(obj.defaultCity, 80) || 'New Delhi',
     householdGroup,
     householdSize,
-    hasAsthmaOrSensitivity: Boolean(obj.hasAsthmaOrSensitivity),
+    hasAsthmaOrSensitivity: obj.hasAsthmaOrSensitivity === true,
     primaryCommute,
     dailyCommuteKm,
     notes: sanitizeHouseholdNotes(obj.notes, 300),

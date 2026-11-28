@@ -98,8 +98,23 @@ test('validation helpers normalize profiles, reject arrays, and clamp fields', (
   assert.equal(normalized.defaultCity, 'Lahore');
   assert.equal(normalized.householdGroup, 'general');
   assert.equal(normalized.householdSize, 20);
+  assert.equal(normalized.hasAsthmaOrSensitivity, false);
   assert.equal(normalized.dailyCommuteKm, 0);
   assert.equal(normalized.primaryCommute, 'metro');
+
+  for (const [rawFlag, expected] of [
+    [true, true],
+    [false, false],
+    [null, false],
+    ['true', false],
+    ['false', false],
+    [1, false],
+    [0, false],
+  ] as const) {
+    const p = validateAndNormalizeProfile({ hasAsthmaOrSensitivity: rawFlag });
+    assert.ok(p);
+    assert.equal(p.hasAsthmaOrSensitivity, expected);
+  }
 
   const history = validateAndNormalizeHistory([
     { role: 'user', content: 'Hello' },
@@ -1470,6 +1485,161 @@ test('parseSseFrames, clampNumber, and storage sanitizers handle edge cases clea
   assert.equal(cleanPlan.items.length, 1);
   assert.equal(cleanPlan.items[0].category, 'household');
   assert.equal(cleanPlan.aqiUsed, null);
+
+  // 4. Oversized localStorage profile notes, messages, and plans are strictly bounded while preserving valid data
+  const boundedProfile = sanitizeStoredProfile(
+    {
+      defaultCity: 'Lahore\u0007',
+      notes: 'Keep   windows\u0000\nclosed <script> ' + 'x'.repeat(400),
+    },
+    fallbackProfile
+  );
+  assert.equal(boundedProfile.defaultCity, 'Lahore');
+  assert.ok(boundedProfile.notes.length === 300);
+  assert.ok(!boundedProfile.notes.includes('<'));
+  assert.ok(!boundedProfile.notes.includes('\u0000'));
+  assert.ok(boundedProfile.notes.startsWith('Keep windows closed script '));
+
+  const boundedMessages = sanitizeStoredMessages([
+    {
+      id: 'id-'.repeat(40),
+      role: 'assistant',
+      content: 'Line 1\nLine 2\u0000' + 'A'.repeat(7000),
+      timestamp: '2026-11-28T10:00:00Z'.repeat(5),
+    },
+  ]);
+  assert.equal(boundedMessages.length, 1);
+  assert.equal(boundedMessages[0].id.length, 64);
+  assert.equal(boundedMessages[0].content.length, 6000);
+  assert.ok(boundedMessages[0].content.startsWith('Line 1\nLine 2 '));
+  assert.equal(boundedMessages[0].timestamp.length, 40);
+
+  const oversizedPlan = sanitizeStoredPlan({
+    headline: 'H'.repeat(300),
+    riskSummary: 'R'.repeat(1500),
+    generatedAt: '2026-11-28T10:00:00Z'.repeat(6),
+    locationUsed: 'City'.repeat(50),
+    aqiUsed: 999,
+    items: Array.from({ length: 20 }, (_, i) => ({
+      timeWindow: `0${i}:00`.repeat(20),
+      category: 'household',
+      title: `Task ${i} ` + 'T'.repeat(200),
+      recommendation: 'Rec '.repeat(200),
+      rationale: 'Because '.repeat(100),
+    })),
+  });
+  assert.ok(oversizedPlan);
+  assert.equal(oversizedPlan.headline.length, 200);
+  assert.equal(oversizedPlan.riskSummary.length, 1000);
+  assert.equal(oversizedPlan.generatedAt.length, 64);
+  assert.equal(oversizedPlan.locationUsed.length, 120);
+  assert.equal(oversizedPlan.aqiUsed, 500);
+  assert.equal(oversizedPlan.items.length, 12);
+  assert.equal(oversizedPlan.items[0].timeWindow.length, 60);
+  assert.equal(oversizedPlan.items[0].title.length, 160);
+  assert.equal(oversizedPlan.items[0].recommendation.length, 600);
+  assert.equal(oversizedPlan.items[0].rationale.length, 400);
 });
+
+test('aqiService validates Open-Meteo geocoding, weather, and air-quality response shapes at runtime', async () => {
+  const originalFetch = globalThis.fetch;
+  clearAqiCache();
+
+  try {
+    // 1. Geocoding handles missing results, null results, malformed items, and rejects non-object JSON
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ generationtime_ms: 0.2 }), { status: 200 })) as typeof fetch;
+    assert.deepEqual(await searchCities('MissingResultsCity'), []);
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          results: [
+            null,
+            'bad-entry',
+            { name: '', latitude: 10, longitude: 10 },
+            { name: 'WrongTypes', latitude: '31.5', longitude: 74.3 },
+            { name: 'OutOfBounds', latitude: 95, longitude: 10 },
+            {
+              id: 'bad-id',
+              name: 'ValidCity',
+              admin1: 42,
+              country: 'Testland',
+              latitude: 28.6,
+              longitude: 77.2,
+              timezone: 'Invalid/Zone',
+            },
+          ],
+        }),
+        { status: 200 }
+      )) as typeof fetch;
+    const filteredCities = await searchCities('ValidCityQuery');
+    assert.equal(filteredCities.length, 1);
+    assert.equal(filteredCities[0].name, 'ValidCity');
+    assert.equal(filteredCities[0].id, 6);
+    assert.equal(filteredCities[0].admin1, undefined);
+    assert.equal(filteredCities[0].timezone, 'auto');
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify(['not-an-object']), { status: 200 })) as typeof fetch;
+    await assert.rejects(() => searchCities('ArrayResponseCity'), /non-object JSON payload/i);
+
+    // 2. Air-quality & weather handle wrong field types, missing/null hourly, and malformed weather gracefully
+    clearAqiCache();
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('air-quality-api.open-meteo.com')) {
+        return new Response(
+          JSON.stringify({
+            timezone: 123,
+            current: {
+              time: '2026-11-28T10:00',
+              us_aqi: '190',
+              european_aqi: null,
+              pm2_5: 'not-a-number',
+              pm10: 142.4,
+            },
+            hourly: null,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('api.open-meteo.com/v1/forecast')) {
+        return new Response(JSON.stringify({ current: ['wrong-shape'] }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const mixedTypesAqi = await fetchLiveAirQuality({ lat: 28.61, lon: 77.2 });
+    assert.equal(mixedTypesAqi.usAqi, null);
+    assert.equal(mixedTypesAqi.europeanAqi, null);
+    assert.equal(mixedTypesAqi.timezone, 'auto');
+    assert.equal(mixedTypesAqi.hourlyTrend.length, 0);
+    assert.equal(mixedTypesAqi.weather, null);
+    assert.equal(mixedTypesAqi.pollutants.find((p) => p.code === 'pm2_5')?.value, null);
+    assert.equal(mixedTypesAqi.pollutants.find((p) => p.code === 'pm10')?.value, 142.4);
+
+    // 3. Array current or non-object top-level AQI response is rejected cleanly
+    clearAqiCache();
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ current: ['invalid-array'] }), { status: 200 })) as typeof fetch;
+    await assert.rejects(
+      () => fetchLiveAirQuality({ lat: 28.62, lon: 77.21 }),
+      /no current measurements/i
+    );
+
+    clearAqiCache();
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify(null), { status: 200 })) as typeof fetch;
+    await assert.rejects(
+      () => fetchLiveAirQuality({ lat: 28.63, lon: 77.22 }),
+      /non-object JSON payload/i
+    );
+  } finally {
+    clearAqiCache();
+    globalThis.fetch = originalFetch;
+  }
+});
+
 
 

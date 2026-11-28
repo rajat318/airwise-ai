@@ -52,12 +52,24 @@ function setCached<T>(cache: Map<string, CacheEntry<T>>, key: string, value: T, 
   cache.set(key, { value, expiresAt: Date.now() + ttlMs });
 }
 
-async function parseJsonResponse<T>(response: Response, serviceName: string): Promise<T> {
+function isPlainRecord(raw: unknown): raw is Record<string, unknown> {
+  return Boolean(raw) && typeof raw === 'object' && !Array.isArray(raw);
+}
+
+async function parseJsonObject(
+  response: Response,
+  serviceName: string
+): Promise<Record<string, unknown>> {
+  let parsed: unknown;
   try {
-    return (await response.json()) as T;
+    parsed = await response.json();
   } catch {
     throw new Error(`${serviceName} returned an unreadable non-JSON response.`);
   }
+  if (!isPlainRecord(parsed)) {
+    throw new Error(`${serviceName} returned an unexpected non-object JSON payload.`);
+  }
+  return parsed;
 }
 
 export function getAqiCategory(aqi: number | null): AqiCategoryInfo {
@@ -156,41 +168,45 @@ export async function searchCities(query: string): Promise<CitySearchResult[]> {
     throw new Error(`Location lookup service returned HTTP ${response.status}.`);
   }
 
-  const data = await parseJsonResponse<{ results?: unknown[] }>(
-    response,
-    'Location lookup service'
-  );
-  const results: CitySearchResult[] = Array.isArray(data.results)
-    ? data.results
-        .filter((item): item is Record<string, unknown> => {
-          if (!item || typeof item !== 'object') return false;
-          const obj = item as Record<string, unknown>;
-          return (
-            typeof obj.name === 'string' &&
-            obj.name.trim().length > 0 &&
-            typeof obj.latitude === 'number' &&
-            Number.isFinite(obj.latitude) &&
-            obj.latitude >= -90 &&
-            obj.latitude <= 90 &&
-            typeof obj.longitude === 'number' &&
-            Number.isFinite(obj.longitude) &&
-            obj.longitude >= -180 &&
-            obj.longitude <= 180
-          );
-        })
-        .map((obj, idx) => ({
-          id: typeof obj.id === 'number' && Number.isFinite(obj.id) ? obj.id : idx + 1,
-          name: String(obj.name).trim().slice(0, 100),
-          admin1: typeof obj.admin1 === 'string' ? obj.admin1.trim().slice(0, 80) : undefined,
-          country: typeof obj.country === 'string' ? obj.country.trim().slice(0, 80) : undefined,
-          latitude: obj.latitude as number,
-          longitude: obj.longitude as number,
-          timezone:
-            typeof obj.timezone === 'string'
-              ? validateTimezone(obj.timezone, 'auto')
-              : undefined,
-        }))
-    : [];
+  const data = await parseJsonObject(response, 'Location lookup service');
+  const rawResults = Array.isArray(data.results) ? data.results : [];
+  const results: CitySearchResult[] = [];
+  for (let idx = 0; idx < rawResults.length; idx++) {
+    const item = rawResults[idx];
+    if (!isPlainRecord(item)) continue;
+    const name = typeof item.name === 'string' ? item.name.trim().slice(0, 100) : '';
+    const lat = item.latitude;
+    const lon = item.longitude;
+    if (
+      !name ||
+      typeof lat !== 'number' ||
+      !Number.isFinite(lat) ||
+      lat < -90 ||
+      lat > 90 ||
+      typeof lon !== 'number' ||
+      !Number.isFinite(lon) ||
+      lon < -180 ||
+      lon > 180
+    ) {
+      continue;
+    }
+    results.push({
+      id: typeof item.id === 'number' && Number.isFinite(item.id) ? item.id : idx + 1,
+      name,
+      admin1:
+        typeof item.admin1 === 'string' && item.admin1.trim()
+          ? item.admin1.trim().slice(0, 80)
+          : undefined,
+      country:
+        typeof item.country === 'string' && item.country.trim()
+          ? item.country.trim().slice(0, 80)
+          : undefined,
+      latitude: lat,
+      longitude: lon,
+      timezone:
+        typeof item.timezone === 'string' ? validateTimezone(item.timezone, 'auto') : undefined,
+    });
+  }
 
   if (results.length > 0) {
     setCached(searchCache, cacheKey, results, SEARCH_CACHE_TTL_MS);
@@ -198,10 +214,8 @@ export async function searchCities(query: string): Promise<CitySearchResult[]> {
   return results;
 }
 
-function buildPollutantsList(
-  current: Record<string, number | null | undefined>
-): PollutantReading[] {
-  const roundVal = (v: number | null | undefined): number | null =>
+function buildPollutantsList(current: Record<string, unknown>): PollutantReading[] {
+  const roundVal = (v: unknown): number | null =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v * 10) / 10 : null;
 
   return [
@@ -275,28 +289,23 @@ async function fetchOutdoorWeather(
     });
     if (!res.ok) return null;
 
-    const json = await parseJsonResponse<{
-      current?: {
-        temperature_2m?: number;
-        relative_humidity_2m?: number;
-        wind_speed_10m?: number;
-      };
-    }>(res, 'Open-Meteo Weather');
-    if (!json.current || typeof json.current !== 'object') return null;
+    const json = await parseJsonObject(res, 'Open-Meteo Weather');
+    if (!isPlainRecord(json.current)) return null;
+    const current = json.current;
 
     return {
       temperatureC:
-        typeof json.current.temperature_2m === 'number' && Number.isFinite(json.current.temperature_2m)
-          ? Math.round(json.current.temperature_2m * 10) / 10
+        typeof current.temperature_2m === 'number' && Number.isFinite(current.temperature_2m)
+          ? Math.round(current.temperature_2m * 10) / 10
           : null,
       humidityPct:
-        typeof json.current.relative_humidity_2m === 'number' &&
-        Number.isFinite(json.current.relative_humidity_2m)
-          ? clampNumber(Math.round(json.current.relative_humidity_2m), 0, 100)
+        typeof current.relative_humidity_2m === 'number' &&
+        Number.isFinite(current.relative_humidity_2m)
+          ? clampNumber(Math.round(current.relative_humidity_2m), 0, 100)
           : null,
       windSpeedKmh:
-        typeof json.current.wind_speed_10m === 'number' && Number.isFinite(json.current.wind_speed_10m)
-          ? Math.max(0, Math.round(json.current.wind_speed_10m * 10) / 10)
+        typeof current.wind_speed_10m === 'number' && Number.isFinite(current.wind_speed_10m)
+          ? Math.max(0, Math.round(current.wind_speed_10m * 10) / 10)
           : null,
       source: 'Open-Meteo Weather',
     };
@@ -382,21 +391,22 @@ export async function fetchLiveAirQuality(params: {
         const waqiUrl = `https://api.waqi.info/feed/geo:${targetLat.toFixed(4)};${targetLon.toFixed(4)}/?token=${encodeURIComponent(waqiToken)}`;
         const waqiRes = await fetch(waqiUrl, { signal: AbortSignal.timeout(5000) });
         if (waqiRes.ok) {
-          const waqiJson = await parseJsonResponse<{
-            status?: string;
-            data?: { aqi?: number; city?: { name?: string }; time?: { iso?: string } };
-          }>(waqiRes, 'WAQI');
+          const waqiJson = await parseJsonObject(waqiRes, 'WAQI');
+          const waqiData = isPlainRecord(waqiJson.data) ? waqiJson.data : null;
+          const waqiCity = waqiData && isPlainRecord(waqiData.city) ? waqiData.city : null;
+          const waqiTime = waqiData && isPlainRecord(waqiData.time) ? waqiData.time : null;
           if (
             waqiJson.status === 'ok' &&
-            typeof waqiJson.data?.aqi === 'number' &&
-            Number.isFinite(waqiJson.data.aqi) &&
-            waqiJson.data.aqi >= 0 &&
-            waqiJson.data.aqi <= 500
+            waqiData &&
+            typeof waqiData.aqi === 'number' &&
+            Number.isFinite(waqiData.aqi) &&
+            waqiData.aqi >= 0 &&
+            waqiData.aqi <= 500
           ) {
             return {
-              aqi: Math.round(waqiJson.data.aqi),
-              stationName: sanitizeLocationQuery(waqiJson.data.city?.name) || locationName,
-              timeIso: validateUpstreamTimestamp(waqiJson.data.time?.iso),
+              aqi: Math.round(waqiData.aqi),
+              stationName: sanitizeLocationQuery(waqiCity?.name) || locationName,
+              timeIso: validateUpstreamTimestamp(waqiTime?.iso),
             };
           }
         }
@@ -432,56 +442,36 @@ export async function fetchLiveAirQuality(params: {
       throw new Error(`Air quality telemetry service returned HTTP ${response.status}.`);
     }
 
-    const payload = await parseJsonResponse<{
-      timezone?: string;
-      current?: Record<string, number | string | null | undefined>;
-      hourly?: {
-        time?: string[];
-        us_aqi?: Array<number | null>;
-        pm2_5?: Array<number | null>;
-        pm10?: Array<number | null>;
-      };
-    }>(response, 'Air quality telemetry service');
+    const payload = await parseJsonObject(response, 'Air quality telemetry service');
 
-    if (!payload.current || typeof payload.current !== 'object') {
+    if (!isPlainRecord(payload.current)) {
       throw new Error('Upstream air quality provider returned no current measurements.');
     }
-
-    const finiteOrNull = (val: unknown): number | null =>
-      typeof val === 'number' && Number.isFinite(val) && val >= 0 ? val : null;
-
-    const numericCurrent: Record<string, number | null | undefined> = {
-      pm2_5: finiteOrNull(payload.current.pm2_5),
-      pm10: finiteOrNull(payload.current.pm10),
-      nitrogen_dioxide: finiteOrNull(payload.current.nitrogen_dioxide),
-      ozone: finiteOrNull(payload.current.ozone),
-      sulphur_dioxide: finiteOrNull(payload.current.sulphur_dioxide),
-      carbon_monoxide: finiteOrNull(payload.current.carbon_monoxide),
-    };
+    const current = payload.current;
 
     const openMeteoUsAqi =
-      typeof payload.current.us_aqi === 'number' && Number.isFinite(payload.current.us_aqi)
-        ? clampNumber(Math.round(payload.current.us_aqi), 0, 500)
+      typeof current.us_aqi === 'number' && Number.isFinite(current.us_aqi)
+        ? clampNumber(Math.round(current.us_aqi), 0, 500)
         : null;
     const europeanAqi =
-      typeof payload.current.european_aqi === 'number' &&
-      Number.isFinite(payload.current.european_aqi)
-        ? clampNumber(Math.round(payload.current.european_aqi), 0, 500)
+      typeof current.european_aqi === 'number' && Number.isFinite(current.european_aqi)
+        ? clampNumber(Math.round(current.european_aqi), 0, 500)
         : null;
 
     const effectiveUsAqi = waqiReading ? waqiReading.aqi : openMeteoUsAqi;
-    const validatedOpenMeteoCurrentTime = validateUpstreamTimestamp(payload.current.time);
+    const validatedOpenMeteoCurrentTime = validateUpstreamTimestamp(current.time);
     const currentIso = waqiReading?.timeIso ?? validatedOpenMeteoCurrentTime;
     const validatedTimezone = validateTimezone(payload.timezone, validateTimezone(timezone, 'UTC'));
 
-    const hourlyTimes = Array.isArray(payload.hourly?.time) ? payload.hourly.time : [];
-    const hourlyUsAqi = Array.isArray(payload.hourly?.us_aqi) ? payload.hourly.us_aqi : [];
-    const hourlyPm25 = Array.isArray(payload.hourly?.pm2_5) ? payload.hourly.pm2_5 : [];
-    const hourlyPm10 = Array.isArray(payload.hourly?.pm10) ? payload.hourly.pm10 : [];
+    const hourlyObj = isPlainRecord(payload.hourly) ? payload.hourly : null;
+    const hourlyTimes = Array.isArray(hourlyObj?.time) ? hourlyObj.time : [];
+    const hourlyUsAqi = Array.isArray(hourlyObj?.us_aqi) ? hourlyObj.us_aqi : [];
+    const hourlyPm25 = Array.isArray(hourlyObj?.pm2_5) ? hourlyObj.pm2_5 : [];
+    const hourlyPm10 = Array.isArray(hourlyObj?.pm10) ? hourlyObj.pm10 : [];
 
     const currentTimePrefix =
-      typeof payload.current.time === 'string' && ISO_TIMESTAMP_PATTERN.test(payload.current.time.trim())
-        ? payload.current.time.trim().slice(0, 13)
+      typeof current.time === 'string' && ISO_TIMESTAMP_PATTERN.test(current.time.trim())
+        ? current.time.trim().slice(0, 13)
         : '';
     let endIndex = currentTimePrefix
       ? hourlyTimes.findIndex((t) => typeof t === 'string' && t.startsWith(currentTimePrefix))
@@ -532,7 +522,7 @@ export async function fetchLiveAirQuality(params: {
       usAqi: effectiveUsAqi,
       europeanAqi,
       category: classifyUsAqi(effectiveUsAqi),
-      pollutants: buildPollutantsList(numericCurrent),
+      pollutants: buildPollutantsList(current),
       hourlyTrend,
       weather,
     };

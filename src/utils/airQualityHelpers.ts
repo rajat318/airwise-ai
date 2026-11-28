@@ -42,6 +42,26 @@ export function clampNumber(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+export function sanitizePlainText(input: unknown, maxLen: number): string {
+  if (typeof input !== 'string') return '';
+  return input.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, maxLen);
+}
+
+/**
+ * Sanitizes free-form household notes consistently:
+ * strips control characters, neutralizes XML-like angle brackets,
+ * collapses excessive whitespace, and enforces the character limit.
+ */
+export function sanitizeHouseholdNotes(input: unknown, maxLen = 300): string {
+  const base = sanitizePlainText(input, maxLen * 2);
+  if (!base) return '';
+  return base
+    .replace(/[<>]/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
 export const WHO_GUIDELINES: Record<
   PollutantReading['code'],
   { limit: number; label: string }
@@ -126,6 +146,12 @@ export function buildManualAirQualityData(params: {
   };
 }
 
+const MAX_STORED_MESSAGES = 30;
+const MAX_STORED_MESSAGE_ID_LEN = 64;
+const MAX_STORED_MESSAGE_CONTENT_LEN = 6000;
+const MAX_STORED_TIMESTAMP_LEN = 40;
+const MAX_STORED_PLAN_ITEMS = 12;
+
 export function sanitizeStoredProfile(
   raw: unknown,
   fallback: HouseholdProfile
@@ -144,12 +170,10 @@ export function sanitizeStoredProfile(
     typeof obj.householdSize === 'number' ? obj.householdSize : Number(obj.householdSize);
   const parsedKm =
     typeof obj.dailyCommuteKm === 'number' ? obj.dailyCommuteKm : Number(obj.dailyCommuteKm);
+  const cleanCity = sanitizePlainText(obj.defaultCity, 80);
 
   return {
-    defaultCity:
-      typeof obj.defaultCity === 'string' && obj.defaultCity.trim()
-        ? obj.defaultCity.trim().slice(0, 80)
-        : fallback.defaultCity,
+    defaultCity: cleanCity || fallback.defaultCity,
     householdGroup,
     householdSize: Number.isFinite(parsedSize)
       ? clampNumber(
@@ -166,7 +190,7 @@ export function sanitizeStoredProfile(
     dailyCommuteKm: Number.isFinite(parsedKm)
       ? clampNumber(Math.round(parsedKm * 10) / 10, COMMUTE_LIMITS.MIN_KM, COMMUTE_LIMITS.MAX_KM)
       : fallback.dailyCommuteKm,
-    notes: typeof obj.notes === 'string' ? obj.notes.slice(0, 300) : fallback.notes,
+    notes: typeof obj.notes === 'string' ? sanitizeHouseholdNotes(obj.notes, 300) : fallback.notes,
   };
 }
 
@@ -177,49 +201,68 @@ export function sanitizeStoredMessages(raw: unknown): AssistantMessage[] {
     const item = raw[i];
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const obj = item as Record<string, unknown>;
-    if (typeof obj.content !== 'string' || !obj.content.trim()) continue;
+    if (typeof obj.content !== 'string') continue;
+    // Strip ASCII control characters while preserving newlines/tabs used by formatted replies
+    const cleanContent = obj.content
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+      .slice(0, MAX_STORED_MESSAGE_CONTENT_LEN);
+    if (!cleanContent.trim()) continue;
     clean.push({
-      id: typeof obj.id === 'string' && obj.id ? obj.id : `restored-${i}`,
+      id: sanitizePlainText(obj.id, MAX_STORED_MESSAGE_ID_LEN) || `restored-${i}`,
       role: obj.role === 'assistant' ? 'assistant' : 'user',
-      content: obj.content,
-      timestamp: typeof obj.timestamp === 'string' ? obj.timestamp : '',
+      content: cleanContent,
+      timestamp: sanitizePlainText(obj.timestamp, MAX_STORED_TIMESTAMP_LEN),
     });
   }
-  return clean.slice(-30);
+  return clean.slice(-MAX_STORED_MESSAGES);
 }
 
 export function sanitizeStoredPlan(raw: unknown): SmartDailyPlan | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  if (typeof obj.headline !== 'string' || !obj.headline.trim() || !Array.isArray(obj.items)) {
+  const headline = sanitizePlainText(obj.headline, 200);
+  if (!headline || !Array.isArray(obj.items)) {
     return null;
   }
-  const items = obj.items
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
-    .filter(
-      (entry) =>
-        typeof entry.title === 'string' &&
-        typeof entry.recommendation === 'string' &&
-        typeof entry.timeWindow === 'string' &&
-        typeof entry.rationale === 'string'
-    )
-    .map((entry) => ({
-      timeWindow: String(entry.timeWindow),
-      category: VALID_PLANNER_CATEGORIES.has(entry.category as PlannerCategory)
-        ? (entry.category as PlannerCategory)
+
+  const items: SmartDailyPlan['items'] = [];
+  for (const entry of obj.items) {
+    if (items.length >= MAX_STORED_PLAN_ITEMS) break;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    if (
+      typeof rec.title !== 'string' ||
+      typeof rec.recommendation !== 'string' ||
+      typeof rec.timeWindow !== 'string' ||
+      typeof rec.rationale !== 'string'
+    ) {
+      continue;
+    }
+    const title = sanitizePlainText(rec.title, 160);
+    const recommendation = sanitizePlainText(rec.recommendation, 600);
+    if (!title || !recommendation) continue;
+
+    items.push({
+      timeWindow: sanitizePlainText(rec.timeWindow, 60),
+      category: VALID_PLANNER_CATEGORIES.has(rec.category as PlannerCategory)
+        ? (rec.category as PlannerCategory)
         : 'household',
-      title: String(entry.title),
-      recommendation: String(entry.recommendation),
-      rationale: String(entry.rationale),
-    }));
+      title,
+      recommendation,
+      rationale: sanitizePlainText(rec.rationale, 400),
+    });
+  }
 
   return {
-    headline: obj.headline,
-    riskSummary: typeof obj.riskSummary === 'string' ? obj.riskSummary : '',
+    headline,
+    riskSummary: sanitizePlainText(obj.riskSummary, 1000),
     items,
-    generatedAt: typeof obj.generatedAt === 'string' ? obj.generatedAt : '',
-    locationUsed: typeof obj.locationUsed === 'string' ? obj.locationUsed : '',
-    aqiUsed: typeof obj.aqiUsed === 'number' && Number.isFinite(obj.aqiUsed) ? obj.aqiUsed : null,
+    generatedAt: sanitizePlainText(obj.generatedAt, 64),
+    locationUsed: sanitizePlainText(obj.locationUsed, 120),
+    aqiUsed:
+      typeof obj.aqiUsed === 'number' && Number.isFinite(obj.aqiUsed)
+        ? clampNumber(Math.round(obj.aqiUsed), 0, 500)
+        : null,
   };
 }
 
