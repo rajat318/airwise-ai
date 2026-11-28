@@ -4,7 +4,7 @@ import {
   calculateReusableImpact,
 } from '../../server/emissionsCalculator.ts';
 import type { AirQualityData, CommuteMode, HouseholdProfile } from '../types.ts';
-import { COMMUTE_LIMITS } from '../utils/airQualityHelpers.ts';
+import { clampNumber, COMMUTE_LIMITS } from '../utils/airQualityHelpers.ts';
 
 interface ImpactCalculatorProps {
   aqiData?: AirQualityData | null;
@@ -28,7 +28,7 @@ export function ImpactCalculator({ aqiData = null, profile }: ImpactCalculatorPr
   // Commute calculator state
   const [oneWayKm, setOneWayKm] = useState<number>(() =>
     Number.isFinite(profile.dailyCommuteKm)
-      ? Math.min(COMMUTE_LIMITS.MAX_KM, Math.max(COMMUTE_LIMITS.MIN_KM, profile.dailyCommuteKm))
+      ? clampNumber(profile.dailyCommuteKm, COMMUTE_LIMITS.MIN_KM, COMMUTE_LIMITS.MAX_KM)
       : 8
   );
   const [daysPerWeek, setDaysPerWeek] = useState<number>(5);
@@ -46,7 +46,7 @@ export function ImpactCalculator({ aqiData = null, profile }: ImpactCalculatorPr
   useEffect(() => {
     setOneWayKm(
       Number.isFinite(profile.dailyCommuteKm)
-        ? Math.min(COMMUTE_LIMITS.MAX_KM, Math.max(COMMUTE_LIMITS.MIN_KM, profile.dailyCommuteKm))
+        ? clampNumber(profile.dailyCommuteKm, COMMUTE_LIMITS.MIN_KM, COMMUTE_LIMITS.MAX_KM)
         : 8
     );
     setBaselineMode(getDefaultBaseline(profile.primaryCommute));
@@ -146,7 +146,7 @@ export function ImpactCalculator({ aqiData = null, profile }: ImpactCalculatorPr
                         const val = Number(e.target.value);
                         if (Number.isFinite(val)) {
                           setOneWayKm(
-                            Math.max(COMMUTE_LIMITS.MIN_KM, Math.min(COMMUTE_LIMITS.MAX_KM, val))
+                            clampNumber(val, COMMUTE_LIMITS.MIN_KM, COMMUTE_LIMITS.MAX_KM)
                           );
                         }
                       }}

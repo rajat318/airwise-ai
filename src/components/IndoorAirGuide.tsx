@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { AirQualityData, HouseholdProfile } from '../types.ts';
+import { clampNumber } from '../utils/airQualityHelpers.ts';
 
 interface IndoorAirGuideProps {
   aqiData: AirQualityData | null;
@@ -137,9 +138,9 @@ export function calculateCadrEstimate(params: {
   ceilingHeightFt: number;
   targetAch: number;
 }): { volumeCubicFt: number; volumeCubicM: number; cadrCfm: number; cadrM3h: number } {
-  const safeAreaSqFt = Math.max(50, Math.min(1200, params.areaSqFt));
-  const safeHeightFt = Math.max(7, Math.min(14, params.ceilingHeightFt));
-  const safeAch = Math.max(3, Math.min(6, params.targetAch));
+  const safeAreaSqFt = clampNumber(params.areaSqFt, 50, 1200);
+  const safeHeightFt = clampNumber(params.ceilingHeightFt, 7, 14);
+  const safeAch = clampNumber(params.targetAch, 3, 6);
 
   const volumeCubicFt = safeAreaSqFt * safeHeightFt;
   const volumeCubicM = volumeCubicFt * 0.0283168466;
@@ -220,9 +221,9 @@ export function IndoorAirGuide({ aqiData, profile }: IndoorAirGuideProps) {
     if (!Number.isFinite(val)) return;
     setHasEditedArea(true);
     if (unit === 'sqft') {
-      setAreaSqFt(Math.max(50, Math.min(1000, Math.round(val))));
+      setAreaSqFt(clampNumber(Math.round(val), 50, 1000));
     } else {
-      setAreaSqFt(Math.max(50, Math.min(1000, Math.round(val / 0.092903))));
+      setAreaSqFt(clampNumber(Math.round(val / 0.092903), 50, 1000));
     }
   };
 

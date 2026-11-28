@@ -5,7 +5,7 @@ import type {
   ReusableComparisonItem,
   ReusableImpactResponse,
 } from '../src/types.ts';
-import { COMMUTE_LIMITS } from '../src/utils/airQualityHelpers.ts';
+import { clampNumber, COMMUTE_LIMITS } from '../src/utils/airQualityHelpers.ts';
 
 interface ModeFactorSpec {
   mode: CommuteMode;
@@ -83,10 +83,10 @@ export function calculateCommuteImpact(params: {
   baselineMode?: CommuteMode;
 }): ImpactCalculationResponse {
   const oneWayKm = Number.isFinite(params.oneWayKm)
-    ? Math.max(COMMUTE_LIMITS.MIN_KM, Math.min(COMMUTE_LIMITS.MAX_KM, params.oneWayKm))
+    ? clampNumber(params.oneWayKm, COMMUTE_LIMITS.MIN_KM, COMMUTE_LIMITS.MAX_KM)
     : 8;
   const daysPerWeek = Number.isFinite(params.daysPerWeek)
-    ? Math.max(COMMUTE_LIMITS.MIN_DAYS, Math.min(COMMUTE_LIMITS.MAX_DAYS, Math.round(params.daysPerWeek)))
+    ? clampNumber(Math.round(params.daysPerWeek), COMMUTE_LIMITS.MIN_DAYS, COMMUTE_LIMITS.MAX_DAYS)
     : 5;
   const baselineMode: CommuteMode =
     MODE_FACTORS.some((m) => m.mode === params.baselineMode)
@@ -152,8 +152,7 @@ export const REUSABLE_ASSUMPTIONS: string[] = [
 ];
 
 export function calculateReusableImpact(input: ReusableInputCounts): ReusableImpactResponse {
-  const clamp = (val: number) =>
-    Number.isFinite(val) ? Math.max(0, Math.min(100, Math.round(val))) : 0;
+  const clamp = (val: number) => (Number.isFinite(val) ? clampNumber(Math.round(val), 0, 100) : 0);
 
   const bags = clamp(input.shoppingBagsPerWeek);
   const cups = clamp(input.beverageCupsPerWeek);

@@ -7,27 +7,14 @@ import type {
   HouseholdProfile,
   PlannerFocusOptions,
 } from '../src/types.ts';
-import { COMMUTE_LIMITS } from '../src/utils/airQualityHelpers.ts';
+import {
+  clampNumber,
+  COMMUTE_LIMITS,
+  VALID_COMMUTE_MODES,
+  VALID_HOUSEHOLD_GROUPS,
+} from '../src/utils/airQualityHelpers.ts';
 import { classifyUsAqi } from '../src/utils/aqiCategories.ts';
 import { validateTimezone, validateUpstreamTimestamp } from './aqiService.ts';
-
-const VALID_HOUSEHOLD_GROUPS: ReadonlySet<HouseholdGroup> = new Set([
-  'general',
-  'children',
-  'older_adults',
-  'respiratory_sensitive',
-  'outdoor_worker',
-]);
-
-const VALID_COMMUTE_MODES: ReadonlySet<CommuteMode> = new Set([
-  'private_car_petrol',
-  'private_car_diesel',
-  'private_car_ev',
-  'bus',
-  'metro',
-  'bicycle',
-  'walking',
-]);
 
 const VALID_POLLUTANT_CODES = new Set(['pm2_5', 'pm10', 'no2', 'o3', 'so2', 'co']);
 
@@ -93,18 +80,16 @@ export function validateAndNormalizeProfile(raw: unknown): HouseholdProfile | nu
 
   const rawSize = Number(obj.householdSize);
   const householdSize = Number.isFinite(rawSize)
-    ? Math.max(
+    ? clampNumber(
+        Math.round(rawSize),
         COMMUTE_LIMITS.MIN_HOUSEHOLD_SIZE,
-        Math.min(COMMUTE_LIMITS.MAX_HOUSEHOLD_SIZE, Math.round(rawSize))
+        COMMUTE_LIMITS.MAX_HOUSEHOLD_SIZE
       )
     : 2;
 
   const rawDist = Number(obj.dailyCommuteKm);
   const dailyCommuteKm = Number.isFinite(rawDist)
-    ? Math.max(
-        COMMUTE_LIMITS.MIN_KM,
-        Math.min(COMMUTE_LIMITS.MAX_KM, Math.round(rawDist * 10) / 10)
-      )
+    ? clampNumber(Math.round(rawDist * 10) / 10, COMMUTE_LIMITS.MIN_KM, COMMUTE_LIMITS.MAX_KM)
     : 8;
 
   return {
@@ -144,12 +129,12 @@ export function validateAndNormalizeAqiContext(raw: unknown): AirQualityData | n
 
   const usAqi =
     typeof obj.usAqi === 'number' && Number.isFinite(obj.usAqi)
-      ? Math.max(0, Math.min(500, Math.round(obj.usAqi)))
+      ? clampNumber(Math.round(obj.usAqi), 0, 500)
       : null;
 
   const europeanAqi =
     !isManualEntry && typeof obj.europeanAqi === 'number' && Number.isFinite(obj.europeanAqi)
-      ? Math.max(0, Math.min(500, Math.round(obj.europeanAqi)))
+      ? clampNumber(Math.round(obj.europeanAqi), 0, 500)
       : null;
 
   const pollutants = Array.isArray(obj.pollutants)
@@ -163,7 +148,7 @@ export function validateAndNormalizeAqiContext(raw: unknown): AirQualityData | n
           ) as AirQualityData['pollutants'][number]['code'];
           const value =
             typeof p.value === 'number' && Number.isFinite(p.value)
-              ? Math.max(0, Math.min(100_000, Math.round(p.value * 10) / 10))
+              ? clampNumber(Math.round(p.value * 10) / 10, 0, 100_000)
               : null;
           return {
             code,
@@ -223,15 +208,15 @@ export function validateAndNormalizeAqiContext(raw: unknown): AirQualityData | n
       ? {
           temperatureC:
             typeof weatherRaw.temperatureC === 'number' && Number.isFinite(weatherRaw.temperatureC)
-              ? Math.max(-70, Math.min(70, Math.round(weatherRaw.temperatureC * 10) / 10))
+              ? clampNumber(Math.round(weatherRaw.temperatureC * 10) / 10, -70, 70)
               : null,
           humidityPct:
             typeof weatherRaw.humidityPct === 'number' && Number.isFinite(weatherRaw.humidityPct)
-              ? Math.max(0, Math.min(100, Math.round(weatherRaw.humidityPct)))
+              ? clampNumber(Math.round(weatherRaw.humidityPct), 0, 100)
               : null,
           windSpeedKmh:
             typeof weatherRaw.windSpeedKmh === 'number' && Number.isFinite(weatherRaw.windSpeedKmh)
-              ? Math.max(0, Math.min(400, Math.round(weatherRaw.windSpeedKmh * 10) / 10))
+              ? clampNumber(Math.round(weatherRaw.windSpeedKmh * 10) / 10, 0, 400)
               : null,
           source: sanitizePlainText(weatherRaw.source, 80) || 'Open-Meteo Weather',
         }

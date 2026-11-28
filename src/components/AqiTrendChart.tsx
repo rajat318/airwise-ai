@@ -144,8 +144,8 @@ export function AqiTrendChart({ points }: AqiTrendChartProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#eef2f0] font-mono tabular-nums">
-              {points.map((pt) => (
-                <tr key={pt.time} className="hover:bg-[#f6f8f7]">
+              {points.map((pt, idx) => (
+                <tr key={`${idx}-${pt.time}`} className="hover:bg-[#f6f8f7]">
                   <td className="py-2 px-3 text-slate-700">{formatHourLabel(pt.time)}</td>
                   <td className="py-2 px-3 text-right text-[#111c17]">{pt.usAqi ?? '—'}</td>
                   <td className="py-2 px-3 text-right text-[#111c17]">{pt.pm25 ?? '—'}</td>
@@ -254,7 +254,7 @@ export function AqiTrendChart({ points }: AqiTrendChartProps) {
             {coords.map((c, idx) => {
               const isSelected = safeIndex === idx;
               return (
-                <g key={c.point.time}>
+                <g key={`${idx}-${c.point.time}`}>
                   {isSelected && (
                     <line
                       x1={c.x}
@@ -290,10 +290,11 @@ export function AqiTrendChart({ points }: AqiTrendChartProps) {
             })}
 
             {coords
-              .filter((_, idx) => idx % 4 === 0 || idx === coords.length - 1)
-              .map((c) => (
+              .map((c, idx) => ({ c, idx }))
+              .filter(({ idx }) => idx % 4 === 0 || idx === coords.length - 1)
+              .map(({ c, idx }) => (
                 <text
-                  key={`x-${c.point.time}`}
+                  key={`x-${idx}-${c.point.time}`}
                   x={c.x}
                   y={height - 8}
                   textAnchor="middle"

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Send, Trash2 } from 'lucide-react';
 import type { AirQualityData, AssistantMessage, HouseholdProfile } from '../types.ts';
+import { parseSseFrames } from '../utils/airQualityHelpers.ts';
 import { SafeFormattedText } from './SafeFormattedText.tsx';
 
 interface AiAssistantProps {
@@ -131,43 +132,32 @@ export function AiAssistant({
         let finalReply = '';
         let finalTimestamp = new Date().toISOString();
 
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-
-          const events = buffer.split('\n\n');
-          buffer = events.pop() ?? '';
-
-          for (const rawEvent of events) {
-            const lines = rawEvent.split('\n');
-            let eventType = 'message';
-            let dataStr = '';
-            for (const line of lines) {
-              if (line.startsWith('event:')) {
-                eventType = line.slice(6).trim();
-              } else if (line.startsWith('data:')) {
-                dataStr += line.slice(5).trim();
-              }
-            }
-            if (!dataStr) continue;
-            const payload = JSON.parse(dataStr) as {
-              text?: string;
-              reply?: string;
-              timestamp?: string;
-              error?: string;
-            };
-
-            if (eventType === 'chunk' && payload.text) {
+        const processEvents = (events: ReturnType<typeof parseSseFrames>['events']) => {
+          for (const { event, payload } of events) {
+            if (event === 'chunk' && payload.text) {
               accumulated += payload.text;
               setStreamingReply(accumulated);
-            } else if (eventType === 'done') {
+            } else if (event === 'done') {
               finalReply = (payload.reply || accumulated).trim();
               if (payload.timestamp) finalTimestamp = payload.timestamp;
-            } else if (eventType === 'error') {
+            } else if (event === 'error') {
               throw new Error(payload.error || 'Assistant streaming interrupted.');
             }
           }
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) {
+            buffer += decoder.decode();
+            const flushed = parseSseFrames(buffer, true);
+            processEvents(flushed.events);
+            break;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          const parsed = parseSseFrames(buffer, false);
+          buffer = parsed.rest;
+          processEvents(parsed.events);
         }
 
         const resolvedReply = (finalReply || accumulated).trim();

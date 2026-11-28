@@ -39,7 +39,12 @@ import {
 } from '../server/validation.ts';
 import {
   buildManualAirQualityData,
+  clampNumber,
   describeWhoRatio,
+  parseSseFrames,
+  sanitizeStoredMessages,
+  sanitizeStoredPlan,
+  sanitizeStoredProfile,
 } from '../src/utils/airQualityHelpers.ts';
 import { SafeFormattedText } from '../src/components/SafeFormattedText.tsx';
 import { calculateCadrEstimate, IndoorAirGuide } from '../src/components/IndoorAirGuide.tsx';
@@ -1342,10 +1347,129 @@ test('SSE streaming framing (chunk, done, error), pre-stream failure, production
     assert.equal(preErrRes.headers.get('retry-after'), '5');
     const preErrJson = (await preErrRes.json()) as { error: string };
     assert.match(preErrJson.error, /503/);
+
+    // 6. Chat and stream endpoints enforce identical 400 validation errors via shared parser
+    for (const badPayload of [
+      [],
+      { message: '   ', profile: { defaultCity: 'New Delhi' } },
+      { message: 'Hello', profile: ['invalid'] },
+    ]) {
+      const [chatRes, streamRes] = await Promise.all([
+        fetch(`${baseUrl}/api/assistant/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(badPayload),
+        }),
+        fetch(`${baseUrl}/api/assistant/chat/stream`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(badPayload),
+        }),
+      ]);
+      assert.equal(chatRes.status, 400);
+      assert.equal(streamRes.status, 400);
+      assert.deepEqual(await chatRes.json(), await streamRes.json());
+    }
   } finally {
     clearAqiCache();
     globalThis.fetch = originalFetch;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('parseSseFrames, clampNumber, and storage sanitizers handle edge cases cleanly', () => {
+  // 1. clampNumber bounds
+  assert.equal(clampNumber(-5, 0, 100), 0);
+  assert.equal(clampNumber(42, 0, 100), 42);
+  assert.equal(clampNumber(999, 0, 100), 100);
+
+  // 2. parseSseFrames handles LF, CRLF, multi-line data, trailing flush, and malformed JSON
+  const chunk1 = parseSseFrames('event: chunk\r\ndata: {"text":"Hello "}\r\n\r\nevent: ch', false);
+  assert.equal(chunk1.events.length, 1);
+  assert.equal(chunk1.events[0].event, 'chunk');
+  assert.equal(chunk1.events[0].payload.text, 'Hello ');
+  assert.equal(chunk1.rest, 'event: ch');
+
+  const chunk2 = parseSseFrames(
+    `${chunk1.rest}unk\ndata: {"text":\ndata: "world"}\n\nevent: done\ndata: {"reply":"Hello world"}`,
+    false
+  );
+  assert.equal(chunk2.events.length, 1);
+  assert.equal(chunk2.events[0].payload.text, 'world');
+
+  const flushed = parseSseFrames(chunk2.rest, true);
+  assert.equal(flushed.events.length, 1);
+  assert.equal(flushed.events[0].event, 'done');
+  assert.equal(flushed.events[0].payload.reply, 'Hello world');
+  assert.equal(flushed.rest, '');
+
+  assert.throws(
+    () => parseSseFrames('event: chunk\ndata: {not-valid-json}\n\n', false),
+    /malformed streaming response/i
+  );
+
+  // 3. Corrupted localStorage profile/messages/plan fall back cleanly without runtime errors
+  const fallbackProfile = {
+    defaultCity: 'New Delhi',
+    householdGroup: 'children' as const,
+    householdSize: 4,
+    hasAsthmaOrSensitivity: false,
+    primaryCommute: 'private_car_petrol' as const,
+    dailyCommuteKm: 10,
+    notes: '',
+  };
+
+  const sanitizedProfile = sanitizeStoredProfile(
+    {
+      defaultCity: null,
+      householdGroup: 'unknown_group',
+      householdSize: 'not-a-number',
+      hasAsthmaOrSensitivity: 'yes',
+      primaryCommute: 'spaceship',
+      dailyCommuteKm: 9999,
+      notes: 123,
+    },
+    fallbackProfile
+  );
+  assert.equal(sanitizedProfile.defaultCity, 'New Delhi');
+  assert.equal(sanitizedProfile.householdGroup, 'children');
+  assert.equal(sanitizedProfile.householdSize, 4);
+  assert.equal(sanitizedProfile.hasAsthmaOrSensitivity, false);
+  assert.equal(sanitizedProfile.primaryCommute, 'private_car_petrol');
+  assert.equal(sanitizedProfile.dailyCommuteKm, 250);
+  assert.equal(sanitizedProfile.notes, '');
+  assert.deepEqual(sanitizeStoredProfile(['invalid'], fallbackProfile), fallbackProfile);
+
+  assert.deepEqual(sanitizeStoredMessages({ not: 'an-array' }), []);
+  const cleanMessages = sanitizeStoredMessages([
+    'corrupted',
+    { role: 'user', content: '' },
+    { id: 12, role: 'assistant', content: 'Keep windows closed.' },
+  ]);
+  assert.equal(cleanMessages.length, 1);
+  assert.equal(cleanMessages[0].role, 'assistant');
+  assert.equal(cleanMessages[0].id, 'restored-2');
+
+  assert.equal(sanitizeStoredPlan({ headline: 'Missing items' }), null);
+  const cleanPlan = sanitizeStoredPlan({
+    headline: 'Smog day schedule',
+    riskSummary: 42,
+    items: [
+      {
+        timeWindow: '08:00 - 09:00',
+        category: 'invalid_category',
+        title: 'Air bedroom',
+        recommendation: 'Run HEPA purifier.',
+        rationale: 'Lowers indoor PM2.5.',
+      },
+      'corrupted-item',
+    ],
+    aqiUsed: 'NaN',
+  });
+  assert.ok(cleanPlan);
+  assert.equal(cleanPlan.items.length, 1);
+  assert.equal(cleanPlan.items[0].category, 'household');
+  assert.equal(cleanPlan.aqiUsed, null);
+});
+
 

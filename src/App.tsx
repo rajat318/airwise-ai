@@ -26,6 +26,11 @@ import type {
   HouseholdProfile,
   SmartDailyPlan,
 } from './types.ts';
+import {
+  sanitizeStoredMessages,
+  sanitizeStoredPlan,
+  sanitizeStoredProfile,
+} from './utils/airQualityHelpers.ts';
 
 type ActiveTab = 'dashboard' | 'assistant' | 'planner' | 'indoor' | 'impact' | 'community';
 
@@ -43,19 +48,18 @@ const DEFAULT_PROFILE: HouseholdProfile = {
   notes: '',
 };
 
-function loadJsonStorage<T>(key: string, fallback: T): T {
+function loadJsonStorage(key: string): unknown {
   try {
     const raw = window.localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    if (!raw) return undefined;
+    return JSON.parse(raw) as unknown;
   } catch {
-    return fallback;
+    return undefined;
   }
 }
 
 function loadStoredProfile(): HouseholdProfile {
-  const parsed = loadJsonStorage<Partial<HouseholdProfile>>(PROFILE_STORAGE_KEY, {});
-  return { ...DEFAULT_PROFILE, ...parsed };
+  return sanitizeStoredProfile(loadJsonStorage(PROFILE_STORAGE_KEY), DEFAULT_PROFILE);
 }
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
@@ -88,10 +92,10 @@ export default function App() {
   }>(() => ({ city: profile.defaultCity }));
 
   const [assistantMessages, setAssistantMessages] = useState<AssistantMessage[]>(() =>
-    loadJsonStorage<AssistantMessage[]>(CHAT_STORAGE_KEY, [])
+    sanitizeStoredMessages(loadJsonStorage(CHAT_STORAGE_KEY))
   );
   const [dailyPlan, setDailyPlan] = useState<SmartDailyPlan | null>(() =>
-    loadJsonStorage<SmartDailyPlan | null>(PLAN_STORAGE_KEY, null)
+    sanitizeStoredPlan(loadJsonStorage(PLAN_STORAGE_KEY))
   );
 
   useEffect(() => {

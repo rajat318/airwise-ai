@@ -11,6 +11,7 @@ import {
 import type { AirQualityData, CitySearchResult } from '../types.ts';
 import {
   buildManualAirQualityData,
+  clampNumber,
   describeWhoRatio,
   formatReadableTimestamp,
 } from '../utils/airQualityHelpers.ts';
@@ -390,7 +391,7 @@ export function AqiDashboard({
           className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
           <div className="flex items-start gap-3">
-            <WifiOff className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" />
+            <WifiOff className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
               <p className="text-sm font-semibold text-amber-950">You appear to be offline</p>
               <p className="text-xs text-amber-900 mt-0.5">
@@ -415,7 +416,7 @@ export function AqiDashboard({
           className="rounded-xl border border-red-200 bg-red-50 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
         >
           <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" />
+            <AlertTriangle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
               <h3 className="text-sm font-semibold text-red-950">Unable to load air quality reading</h3>
               <p className="text-xs text-red-800 mt-1">{error}</p>
@@ -463,7 +464,7 @@ export function AqiDashboard({
       {/* Empty State */}
       {!loading && !error && !aqiData && (
         <div className="rounded-xl border border-[#dce4df] bg-white p-8 text-center">
-          <MapPin className="w-8 h-8 text-[#143D2B] mx-auto mb-3" />
+          <MapPin className="w-8 h-8 text-[#143D2B] mx-auto mb-3" aria-hidden="true" />
           <h2 className="text-lg font-semibold text-[#111c17]">Select a city to view air quality</h2>
           <p className="text-sm text-slate-600 max-w-md mx-auto mt-1.5">
             Search for your city above, use your current location, or enter a local monitor reading manually.
@@ -525,7 +526,7 @@ export function AqiDashboard({
                       <span className="h-full bg-[#7F1D1D]" style={{ width: '40%' }} title="Hazardous (301–500)" />
                       <span
                         className="absolute top-0 bottom-0 w-1 bg-[#111c17] ring-2 ring-white"
-                        style={{ left: `${Math.min(98.5, Math.max(1, (aqiData.usAqi / 500) * 100))}%` }}
+                        style={{ left: `${clampNumber((aqiData.usAqi / 500) * 100, 1, 98.5)}%` }}
                       />
                     </div>
                     <div

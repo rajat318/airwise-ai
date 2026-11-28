@@ -29,7 +29,11 @@ import {
   validateAndNormalizeProfile,
   validatePlannerFocus,
 } from './server/validation.ts';
-import type { AirQualityData, CommuteMode } from './src/types.ts';
+import type {
+  AirQualityData,
+  AssistantMessage,
+  HouseholdProfile,
+} from './src/types.ts';
 import { COMMUTE_LIMITS } from './src/utils/airQualityHelpers.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -132,6 +136,38 @@ export async function resolveAuthoritativeAqiContext(raw: unknown): Promise<AirQ
     // Do not trust arbitrary client-submitted live AQI values when server-side verification fails
     return null;
   }
+}
+
+interface ParsedAssistantRequest {
+  message: string;
+  profile: HouseholdProfile;
+  history: AssistantMessage[];
+  aqiContext: AirQualityData | null;
+}
+
+async function parseAssistantChatRequest(
+  req: Request,
+  res: Response
+): Promise<ParsedAssistantRequest | null> {
+  if (!isPlainObject(req.body)) {
+    res.status(400).json({ error: 'Request body must be a JSON object.' });
+    return null;
+  }
+  const cleanMessage = sanitizePlainText(req.body.message, 1500);
+  if (!cleanMessage) {
+    res.status(400).json({ error: 'A non-empty message string is required.' });
+    return null;
+  }
+
+  const profile = validateAndNormalizeProfile(req.body.profile);
+  if (!profile) {
+    res.status(400).json({ error: 'Valid household profile context is required.' });
+    return null;
+  }
+
+  const history = validateAndNormalizeHistory(req.body.history);
+  const aqiContext = await resolveAuthoritativeAqiContext(req.body.aqiContext);
+  return { message: cleanMessage, profile, history, aqiContext };
 }
 
 export interface CreateAppOptions {
@@ -261,28 +297,12 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.post('/api/assistant/chat', aiRateLimiter, async (req: Request, res: Response) => {
     try {
-      if (!isPlainObject(req.body)) {
-        return res.status(400).json({ error: 'Request body must be a JSON object.' });
-      }
-      const cleanMessage = sanitizePlainText(req.body.message, 1500);
-      if (!cleanMessage) {
-        return res.status(400).json({ error: 'A non-empty message string is required.' });
-      }
+      const parsed = await parseAssistantChatRequest(req, res);
+      if (!parsed) return res;
 
-      const profile = validateAndNormalizeProfile(req.body.profile);
-      if (!profile) {
-        return res.status(400).json({ error: 'Valid household profile context is required.' });
-      }
-
-      const history = validateAndNormalizeHistory(req.body.history);
-      const aqiContext = await resolveAuthoritativeAqiContext(req.body.aqiContext);
       const disconnectController = attachDisconnectAbort(res);
-
       const reply = await askAirQualityAssistant({
-        message: cleanMessage,
-        history,
-        profile,
-        aqiContext,
+        ...parsed,
         signal: disconnectController.signal,
       });
 
@@ -298,21 +318,9 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.post('/api/assistant/chat/stream', aiRateLimiter, async (req: Request, res: Response) => {
-    if (!isPlainObject(req.body)) {
-      return res.status(400).json({ error: 'Request body must be a JSON object.' });
-    }
-    const cleanMessage = sanitizePlainText(req.body.message, 1500);
-    if (!cleanMessage) {
-      return res.status(400).json({ error: 'A non-empty message string is required.' });
-    }
+    const parsed = await parseAssistantChatRequest(req, res);
+    if (!parsed) return res;
 
-    const profile = validateAndNormalizeProfile(req.body.profile);
-    if (!profile) {
-      return res.status(400).json({ error: 'Valid household profile context is required.' });
-    }
-
-    const history = validateAndNormalizeHistory(req.body.history);
-    const aqiContext = await resolveAuthoritativeAqiContext(req.body.aqiContext);
     const disconnectController = attachDisconnectAbort(res);
 
     let headersFlushed = false;
@@ -329,10 +337,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
     try {
       const { reply } = await streamAssistant({
-        message: cleanMessage,
-        history,
-        profile,
-        aqiContext,
+        ...parsed,
         signal: disconnectController.signal,
         onChunk: (chunkText) => {
           if (res.writableEnded) return;
@@ -427,7 +432,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const result = calculateCommuteImpact({
       oneWayKm,
       daysPerWeek,
-      baselineMode: rawMode as CommuteMode | undefined,
+      baselineMode: rawMode,
     });
     return res.json(result);
   });
@@ -436,25 +441,38 @@ export function createApp(options: CreateAppOptions = {}) {
     if (!isPlainObject(req.body)) {
       return res.status(400).json({ error: 'Request body must be a JSON object.' });
     }
-    const rawCounts = [
-      req.body.shoppingBagsPerWeek ?? 4,
-      req.body.beverageCupsPerWeek ?? 5,
+    const shoppingBagsPerWeek = parseBoundedNumber(req.body.shoppingBagsPerWeek ?? 4, 0, 100, {
+      integer: true,
+    });
+    const beverageCupsPerWeek = parseBoundedNumber(req.body.beverageCupsPerWeek ?? 5, 0, 100, {
+      integer: true,
+    });
+    const takeoutContainersPerWeek = parseBoundedNumber(
       req.body.takeoutContainersPerWeek ?? 3,
-      req.body.waterBottlesPerWeek ?? 6,
-    ];
+      0,
+      100,
+      { integer: true }
+    );
+    const waterBottlesPerWeek = parseBoundedNumber(req.body.waterBottlesPerWeek ?? 6, 0, 100, {
+      integer: true,
+    });
 
-    const nums = rawCounts.map((v) => parseBoundedNumber(v, 0, 100, { integer: true }));
-    if (nums.some((n) => n === null)) {
+    if (
+      shoppingBagsPerWeek === null ||
+      beverageCupsPerWeek === null ||
+      takeoutContainersPerWeek === null ||
+      waterBottlesPerWeek === null
+    ) {
       return res
         .status(400)
         .json({ error: 'Weekly item counts must be whole numbers between 0 and 100.' });
     }
 
     const result = calculateReusableImpact({
-      shoppingBagsPerWeek: nums[0] as number,
-      beverageCupsPerWeek: nums[1] as number,
-      takeoutContainersPerWeek: nums[2] as number,
-      waterBottlesPerWeek: nums[3] as number,
+      shoppingBagsPerWeek,
+      beverageCupsPerWeek,
+      takeoutContainersPerWeek,
+      waterBottlesPerWeek,
     });
     return res.json(result);
   });

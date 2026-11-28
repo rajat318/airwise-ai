@@ -99,9 +99,14 @@ function loadCheckedSteps(): Record<string, boolean> {
     const raw = window.localStorage.getItem(ACTION_PLAN_STORAGE_KEY);
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, boolean>)
-      : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: Record<string, boolean> = {};
+    for (const [id, checked] of Object.entries(parsed as Record<string, unknown>)) {
+      if (checked === true) {
+        clean[id] = true;
+      }
+    }
+    return clean;
   } catch {
     return {};
   }

@@ -6,7 +6,7 @@ import type {
   OutdoorWeatherContext,
   PollutantReading,
 } from '../src/types.ts';
-import { WHO_GUIDELINES } from '../src/utils/airQualityHelpers.ts';
+import { clampNumber, WHO_GUIDELINES } from '../src/utils/airQualityHelpers.ts';
 import { classifyUsAqi } from '../src/utils/aqiCategories.ts';
 
 const GEOCODING_ENDPOINT = 'https://geocoding-api.open-meteo.com/v1/search';
@@ -292,7 +292,7 @@ async function fetchOutdoorWeather(
       humidityPct:
         typeof json.current.relative_humidity_2m === 'number' &&
         Number.isFinite(json.current.relative_humidity_2m)
-          ? Math.max(0, Math.min(100, Math.round(json.current.relative_humidity_2m)))
+          ? clampNumber(Math.round(json.current.relative_humidity_2m), 0, 100)
           : null,
       windSpeedKmh:
         typeof json.current.wind_speed_10m === 'number' && Number.isFinite(json.current.wind_speed_10m)
@@ -313,15 +313,15 @@ export async function fetchLiveAirQuality(params: {
   bypassCache?: boolean;
 }): Promise<AirQualityData> {
   const hasCoords = params.lat !== undefined && params.lon !== undefined;
+  const validCoords = hasCoords ? validateCoordinates(params.lat, params.lon) : null;
   let cacheKey = '';
 
   if (hasCoords) {
-    const valid = validateCoordinates(params.lat, params.lon);
-    if (!valid) {
+    if (!validCoords) {
       throw new Error('Coordinates must be between -90..90 latitude and -180..180 longitude.');
     }
     const cleanLabel = params.label ? sanitizeLocationQuery(params.label) : '';
-    cacheKey = `geo:${valid.lat.toFixed(2)},${valid.lon.toFixed(2)}:${cleanLabel.toLowerCase()}`;
+    cacheKey = `geo:${validCoords.lat.toFixed(2)},${validCoords.lon.toFixed(2)}:${cleanLabel.toLowerCase()}`;
   } else {
     const cleanCity = sanitizeLocationQuery(params.city);
     if (!cleanCity) {
@@ -342,13 +342,13 @@ export async function fetchLiveAirQuality(params: {
   }
 
   const work = (async (): Promise<AirQualityData> => {
-    let targetLat = params.lat;
-    let targetLon = params.lon;
+    let targetLat: number;
+    let targetLon: number;
     let locationName = params.label ? sanitizeLocationQuery(params.label) : '';
     let regionLabel = '';
     let timezone = 'auto';
 
-    if (targetLat === undefined || targetLon === undefined) {
+    if (!validCoords) {
       const cleanCity = sanitizeLocationQuery(params.city);
       const matches = await searchCities(cleanCity);
       if (matches.length === 0) {
@@ -363,9 +363,8 @@ export async function fetchLiveAirQuality(params: {
       regionLabel = [best.admin1, best.country].filter(Boolean).join(', ');
       timezone = best.timezone ?? 'auto';
     } else {
-      const valid = validateCoordinates(targetLat, targetLon)!;
-      targetLat = valid.lat;
-      targetLon = valid.lon;
+      targetLat = validCoords.lat;
+      targetLon = validCoords.lon;
       if (!locationName) {
         locationName = `${targetLat.toFixed(2)}, ${targetLon.toFixed(2)}`;
       }
@@ -462,12 +461,12 @@ export async function fetchLiveAirQuality(params: {
 
     const openMeteoUsAqi =
       typeof payload.current.us_aqi === 'number' && Number.isFinite(payload.current.us_aqi)
-        ? Math.max(0, Math.min(500, Math.round(payload.current.us_aqi)))
+        ? clampNumber(Math.round(payload.current.us_aqi), 0, 500)
         : null;
     const europeanAqi =
       typeof payload.current.european_aqi === 'number' &&
       Number.isFinite(payload.current.european_aqi)
-        ? Math.max(0, Math.min(500, Math.round(payload.current.european_aqi)))
+        ? clampNumber(Math.round(payload.current.european_aqi), 0, 500)
         : null;
 
     const effectiveUsAqi = waqiReading ? waqiReading.aqi : openMeteoUsAqi;
@@ -503,7 +502,7 @@ export async function fetchLiveAirQuality(params: {
         time: timeStr.trim().slice(0, 32),
         usAqi:
           typeof uAqi === 'number' && Number.isFinite(uAqi)
-            ? Math.max(0, Math.min(500, Math.round(uAqi)))
+            ? clampNumber(Math.round(uAqi), 0, 500)
             : null,
         pm25:
           typeof uPm25 === 'number' && Number.isFinite(uPm25) && uPm25 >= 0

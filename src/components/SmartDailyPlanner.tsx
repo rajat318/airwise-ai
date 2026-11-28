@@ -88,6 +88,7 @@ export function SmartDailyPlanner({
   const [copied, setCopied] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const inFlightRef = useRef(false);
+  const copyTimerRef = useRef<number | null>(null);
   const activePlanKeyRef = useRef<string | null>(planKey);
 
   const [focus, setFocus] = useState<PlannerFocusOptions>({
@@ -109,6 +110,9 @@ export function SmartDailyPlanner({
     return () => {
       abortRef.current?.abort();
       inFlightRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
     };
   }, []);
 
@@ -188,7 +192,13 @@ export function SmartDailyPlanner({
     try {
       await navigator.clipboard.writeText(summaryText);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 2000);
     } catch {
       // Ignore clipboard permission denials cleanly
     }
@@ -223,7 +233,7 @@ export function SmartDailyPlanner({
             disabled={loading}
             className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-[#143D2B] hover:bg-[#0f2f21] disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 transition-colors"
           >
-            <CalendarClock className="w-4 h-4" />
+            <CalendarClock className="w-4 h-4" aria-hidden="true" />
             <span>
               {loading ? 'Building Plan…' : plan ? 'Regenerate Daily Plan' : 'Generate Today’s Plan'}
             </span>
@@ -240,10 +250,10 @@ export function SmartDailyPlanner({
               id="planner-commute-role"
               value={focus.commuteContext}
               onChange={(e) =>
-                setFocus({
-                  ...focus,
+                setFocus((prev) => ({
+                  ...prev,
                   commuteContext: e.target.value as PlannerFocusOptions['commuteContext'],
-                })
+                }))
               }
               className="rounded-lg border border-[#dce4df] bg-[#f9fbfa] px-3 py-1.5 text-xs text-[#111c17] focus:border-[#143D2B]"
             >
@@ -259,7 +269,7 @@ export function SmartDailyPlanner({
               <input
                 type="checkbox"
                 checked={focus.includeShopping}
-                onChange={(e) => setFocus({ ...focus, includeShopping: e.target.checked })}
+                onChange={(e) => setFocus((prev) => ({ ...prev, includeShopping: e.target.checked }))}
                 className="h-4 w-4 rounded border-slate-300 text-[#143D2B]"
               />
               <span>Shopping & Errands</span>
@@ -268,7 +278,7 @@ export function SmartDailyPlanner({
               <input
                 type="checkbox"
                 checked={focus.includeExercise}
-                onChange={(e) => setFocus({ ...focus, includeExercise: e.target.checked })}
+                onChange={(e) => setFocus((prev) => ({ ...prev, includeExercise: e.target.checked }))}
                 className="h-4 w-4 rounded border-slate-300 text-[#143D2B]"
               />
               <span>Walking & Exercise</span>
@@ -277,7 +287,7 @@ export function SmartDailyPlanner({
               <input
                 type="checkbox"
                 checked={focus.includeHousehold}
-                onChange={(e) => setFocus({ ...focus, includeHousehold: e.target.checked })}
+                onChange={(e) => setFocus((prev) => ({ ...prev, includeHousehold: e.target.checked }))}
                 className="h-4 w-4 rounded border-slate-300 text-[#143D2B]"
               />
               <span>Household Activities</span>
@@ -320,7 +330,7 @@ export function SmartDailyPlanner({
 
       {!loading && !plan && !error && (
         <div className="rounded-xl border border-[#dce4df] bg-white p-8 text-center">
-          <CalendarClock className="w-8 h-8 text-[#143D2B] mx-auto mb-3" />
+          <CalendarClock className="w-8 h-8 text-[#143D2B] mx-auto mb-3" aria-hidden="true" />
           <h3 className="text-base font-semibold text-[#111c17]">No plan generated yet</h3>
           <p className="text-sm text-slate-600 max-w-md mx-auto mt-1.5">
             Select your commute and routine focus above, then click “Generate Today’s Plan” for personalized schedules across commuting, shopping, exercise, and household tasks.

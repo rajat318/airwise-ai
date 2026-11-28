@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import type { CommuteMode, HouseholdGroup, HouseholdProfile } from '../types.ts';
-import { COMMUTE_LIMITS } from '../utils/airQualityHelpers.ts';
+import { clampNumber, COMMUTE_LIMITS } from '../utils/airQualityHelpers.ts';
 
 interface ProfileModalProps {
   isOpen: boolean;
@@ -75,16 +75,14 @@ export function ProfileModal({ isOpen, profile, onSave, onClose }: ProfileModalP
       ...draft,
       defaultCity: draft.defaultCity.trim() || 'New Delhi',
       householdSize: Number.isFinite(parsedSize)
-        ? Math.max(
+        ? clampNumber(
+            Math.round(parsedSize),
             COMMUTE_LIMITS.MIN_HOUSEHOLD_SIZE,
-            Math.min(COMMUTE_LIMITS.MAX_HOUSEHOLD_SIZE, Math.round(parsedSize))
+            COMMUTE_LIMITS.MAX_HOUSEHOLD_SIZE
           )
         : COMMUTE_LIMITS.MIN_HOUSEHOLD_SIZE,
       dailyCommuteKm: Number.isFinite(parsedDist)
-        ? Math.max(
-            COMMUTE_LIMITS.MIN_KM,
-            Math.min(COMMUTE_LIMITS.MAX_KM, Math.round(parsedDist * 10) / 10)
-          )
+        ? clampNumber(Math.round(parsedDist * 10) / 10, COMMUTE_LIMITS.MIN_KM, COMMUTE_LIMITS.MAX_KM)
         : 0,
     });
     onClose();
@@ -121,7 +119,7 @@ export function ProfileModal({ isOpen, profile, onSave, onClose }: ProfileModalP
             aria-label="Close household profile modal"
             className="p-2 rounded-lg text-slate-600 hover:text-[#111c17] hover:bg-slate-100 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#143D2B]"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -134,8 +132,9 @@ export function ProfileModal({ isOpen, profile, onSave, onClose }: ProfileModalP
               <input
                 id="profile-city"
                 type="text"
+                maxLength={80}
                 value={draft.defaultCity}
-                onChange={(e) => setDraft({ ...draft, defaultCity: e.target.value })}
+                onChange={(e) => setDraft((prev) => ({ ...prev, defaultCity: e.target.value }))}
                 placeholder="e.g., New Delhi, Lahore, London"
                 className="w-full rounded-lg border border-[#dce4df] bg-white px-3 py-2 text-sm text-[#111c17] focus:border-[#143D2B]"
               />
@@ -164,7 +163,9 @@ export function ProfileModal({ isOpen, profile, onSave, onClose }: ProfileModalP
             <select
               id="profile-group"
               value={draft.householdGroup}
-              onChange={(e) => setDraft({ ...draft, householdGroup: e.target.value as HouseholdGroup })}
+              onChange={(e) =>
+                setDraft((prev) => ({ ...prev, householdGroup: e.target.value as HouseholdGroup }))
+              }
               className="w-full rounded-lg border border-[#dce4df] bg-white px-3 py-2 text-sm text-[#111c17] focus:border-[#143D2B]"
             >
               <option value="general">General Urban Household</option>
@@ -183,7 +184,9 @@ export function ProfileModal({ isOpen, profile, onSave, onClose }: ProfileModalP
               <select
                 id="profile-commute"
                 value={draft.primaryCommute}
-                onChange={(e) => setDraft({ ...draft, primaryCommute: e.target.value as CommuteMode })}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, primaryCommute: e.target.value as CommuteMode }))
+                }
                 className="w-full rounded-lg border border-[#dce4df] bg-white px-3 py-2 text-sm text-[#111c17] focus:border-[#143D2B]"
               >
                 <option value="private_car_petrol">Private Car (Petrol)</option>
@@ -217,7 +220,9 @@ export function ProfileModal({ isOpen, profile, onSave, onClose }: ProfileModalP
             <input
               type="checkbox"
               checked={draft.hasAsthmaOrSensitivity}
-              onChange={(e) => setDraft({ ...draft, hasAsthmaOrSensitivity: e.target.checked })}
+              onChange={(e) =>
+                setDraft((prev) => ({ ...prev, hasAsthmaOrSensitivity: e.target.checked }))
+              }
               className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#143D2B] focus:ring-[#143D2B]"
             />
             <span className="text-xs text-slate-700 leading-relaxed">
@@ -234,7 +239,7 @@ export function ProfileModal({ isOpen, profile, onSave, onClose }: ProfileModalP
               rows={2}
               maxLength={300}
               value={draft.notes}
-              onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
+              onChange={(e) => setDraft((prev) => ({ ...prev, notes: e.target.value }))}
               placeholder="e.g., School drop-off at 8 AM, ground-floor apartment near highway, gas stove."
               className="w-full rounded-lg border border-[#dce4df] bg-white px-3 py-2 text-sm text-[#111c17] focus:border-[#143D2B]"
             />
